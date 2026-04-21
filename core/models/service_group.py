@@ -1,0 +1,1 @@
+﻿"""Service group SQLAlchemy model."""
