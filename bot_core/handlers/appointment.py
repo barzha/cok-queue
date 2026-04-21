@@ -270,10 +270,11 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
                         ticket=active.ticket_number or "—",
                         service=active.service_group_name,
                         time=active.appointment_time.strftime("%H:%M"),
-                    )
+                    ),
+                    reply_markup=main_menu_kb(),
                 )
-                 # Спочатку зберігаємо phone, потім очищаємо стан FSM але не дані
-                await state.set_state(None)  # скидаємо тільки стан, не дані
+                await state.set_state(None)
+                await callback.answer()
                 return
 
             # Отримуємо user з БД
@@ -340,7 +341,7 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "cancel")
 async def cancel_handler(callback: CallbackQuery, state: FSMContext):
-    await state.clear()
+    await state.set_state(None)
     await callback.message.edit_text(
         msg.CANCEL_PROMPT,
         reply_markup=main_menu_kb(),
