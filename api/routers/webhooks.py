@@ -9,6 +9,8 @@ from core.services.appointment_service import (
     confirm_appointment,
     cancel_appointment,
 )
+from core.services.user_service import get_user_by_id
+from core.services.notification_service import notify_user
 from core.models.appointment import AppointmentStatus
 
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -50,6 +52,8 @@ async def booking_status_webhook(
         db.add(appointment)
         await db.flush()
 
-    # TODO: надіслати сповіщення користувачу в бот
+    user = await get_user_by_id(db, appointment.user_id)
+    if user:
+        await notify_user(appointment, user)
 
     return {"ok": True}

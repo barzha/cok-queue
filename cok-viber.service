@@ -1,0 +1,19 @@
+[Unit]
+Description=COK Queue Bot — Viber Bot
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User=bardzheiev
+Group=bardzheiev
+WorkingDirectory=/home/bardzheiev/cok-queue-bot
+ExecStart=/home/bardzheiev/.venv/bin/python -m viber_bot.main
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

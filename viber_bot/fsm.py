@@ -31,7 +31,7 @@ from viber_bot.keyboards.viber import (
     times_kb,
     confirm_appointment_kb,
 )
-from viberbot.api.messages import TextMessage, KeyboardMessage
+from viberbot.api.messages import TextMessage
 
 logger = logging.getLogger(__name__)
 
@@ -40,12 +40,6 @@ from viber_bot.bot import viber
 
 
 def send(user_id: str, text: str, keyboard: dict = None):
-    """Надіслати повідомлення користувачу Viber."""
-    messages = []
-    if keyboard:
-        messages.append(KeyboardMessage(keyboard=keyboard, min_api_version="7"))
-    messages.append(TextMessage(text=text))
-    # Відправляємо в зворотньому порядку — спочатку текст потім клавіатура
     viber.send_messages(user_id, [TextMessage(text=text, keyboard=keyboard)])
 
 

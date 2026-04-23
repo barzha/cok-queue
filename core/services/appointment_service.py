@@ -95,31 +95,13 @@ async def get_user_active_appointment(
     db: AsyncSession,
     phone: str,
 ) -> Appointment | None:
-    from sqlalchemy import text
     result = await db.execute(
-        text("""
-            SELECT id, user_id, phone, service_group_id, service_group_name,
-                   appointment_date, appointment_time, ticket_number,
-                   queue_booking_id, status, platform, cancel_reason,
-                   created_at, updated_at
-            FROM appointments
-            WHERE phone = :phone
-              AND status IN ('pending', 'confirmed')
-            ORDER BY appointment_date DESC
-            LIMIT 1
-        """),
-        {"phone": phone}
-    )
-    row = result.fetchone()
-    if not row:
-        return None
-
-    # Отримуємо через ORM
-    from sqlalchemy import select
-    result2 = await db.execute(
-        select(Appointment).where(
+        select(Appointment)
+        .where(
             Appointment.phone == phone,
-            Appointment.queue_booking_id == row.queue_booking_id,
+            Appointment.status.in_([AppointmentStatus.PENDING, AppointmentStatus.CONFIRMED]),
         )
+        .order_by(Appointment.appointment_date.desc())
+        .limit(1)
     )
-    return result2.scalar_one_or_none()
+    return result.scalar_one_or_none()
