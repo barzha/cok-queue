@@ -1,0 +1,342 @@
+"""
+Viber FSM — стани зберігаються в Redis.
+Формат ключа: viber:state:{user_id}
+Формат даних: viber:data:{user_id}
+"""
+import json
+import logging
+from datetime import date, datetime, timedelta
+
+from redis.asyncio import Redis
+
+from core.redis_client import get_redis
+from core.database import get_session
+from core.services.user_service import get_or_create_viber_user, set_user_phone
+from core.services.appointment_service import (
+    has_appointment_today,
+    create_appointment,
+    confirm_appointment,
+    get_user_active_appointment,
+)
+from core.services.queue_api_client import queue_client
+from core.utils.phone import normalize_phone
+from core.models.appointment import Platform
+from core.config import settings
+from bot_core.messages import uk as msg
+from viber_bot.keyboards.viber import (
+    main_menu_kb,
+    confirm_phone_kb,
+    services_kb,
+    dates_kb,
+    times_kb,
+    confirm_appointment_kb,
+)
+from viberbot.api.messages import TextMessage, KeyboardMessage
+
+logger = logging.getLogger(__name__)
+
+# Імпортуємо viber тут щоб уникнути циклічного імпорту
+from viber_bot.bot import viber
+
+
+def send(user_id: str, text: str, keyboard: dict = None):
+    """Надіслати повідомлення користувачу Viber."""
+    messages = []
+    if keyboard:
+        messages.append(KeyboardMessage(keyboard=keyboard, min_api_version="7"))
+    messages.append(TextMessage(text=text))
+    # Відправляємо в зворотньому порядку — спочатку текст потім клавіатура
+    viber.send_messages(user_id, [TextMessage(text=text, keyboard=keyboard)])
+
+
+async def get_state(user_id: str) -> str | None:
+    redis = get_redis()
+    val = await redis.get(f"viber:state:{user_id}")
+    return val
+
+
+async def set_state(user_id: str, state: str | None):
+    redis = get_redis()
+    if state is None:
+        await redis.delete(f"viber:state:{user_id}")
+    else:
+        await redis.set(f"viber:state:{user_id}", state, ex=3600)
+
+
+async def get_data(user_id: str) -> dict:
+    redis = get_redis()
+    val = await redis.get(f"viber:data:{user_id}")
+    if val:
+        return json.loads(val)
+    return {}
+
+
+async def update_data(user_id: str, **kwargs):
+    redis = get_redis()
+    data = await get_data(user_id)
+    data.update(kwargs)
+    await redis.set(f"viber:data:{user_id}", json.dumps(data), ex=3600)
+
+
+async def clear_state(user_id: str):
+    redis = get_redis()
+    await redis.delete(f"viber:state:{user_id}")
+
+
+async def handle_viber_update(sender_id: str, sender_name: str, text: str):
+    """Головний обробник повідомлень Viber."""
+    try:
+        # Реєструємо або знаходимо користувача
+        async with get_session() as db:
+            user = await get_or_create_viber_user(
+                db=db,
+                viber_id=sender_id,
+                viber_name=sender_name,
+            )
+            user_id = user.id
+
+        await update_data(sender_id, user_id=user_id, platform="viber")
+
+        state = await get_state(sender_id)
+
+        # Головне меню
+        if text in ("start_appointment",) and state is None:
+            await cmd_start_appointment(sender_id)
+
+        elif text == "my_appointment":
+            await cmd_my_appointment(sender_id, user_id)
+
+        elif text == "cancel":
+            await cmd_cancel(sender_id)
+
+        elif state == "waiting_phone":
+            await process_phone(sender_id, text, user_id)
+
+        elif state == "confirm_phone":
+            if text == "phone_confirm":
+                await phone_confirmed(sender_id, user_id)
+            elif text == "phone_change":
+                await cmd_start_appointment(sender_id)
+
+        elif state == "choosing_service":
+            if text.startswith("service:"):
+                await process_service(sender_id, text)
+
+        elif state == "choosing_date":
+            if text.startswith("date:"):
+                await process_date(sender_id, text)
+
+        elif state == "choosing_time":
+            if text.startswith("time:"):
+                await process_time(sender_id, text)
+
+        elif state == "confirming_appointment":
+            if text == "appointment_confirm":
+                await appointment_confirm(sender_id, user_id)
+
+        else:
+            # Будь-яке інше повідомлення — показуємо меню
+            send(sender_id, msg.WELCOME, main_menu_kb())
+
+    except Exception as e:
+        logger.error(f"Viber handler error: {e}", exc_info=True)
+        send(sender_id, msg.APPOINTMENT_ERROR, main_menu_kb())
+
+
+async def cmd_start_appointment(sender_id: str):
+    await clear_state(sender_id)
+    await set_state(sender_id, "waiting_phone")
+    send(sender_id, msg.ASK_PHONE)
+
+
+async def cmd_cancel(sender_id: str):
+    await clear_state(sender_id)
+    send(sender_id, msg.CANCEL_PROMPT, main_menu_kb())
+
+
+async def cmd_my_appointment(sender_id: str, user_id: int):
+    from sqlalchemy import select
+    from core.models.user import User
+    async with get_session() as db:
+        result = await db.execute(select(User).where(User.id == user_id))
+        user = result.scalar_one_or_none()
+        if not user or not user.phone:
+            send(sender_id, "У вас ще немає активних записів.", main_menu_kb())
+            return
+        appointment = await get_user_active_appointment(db, user.phone)
+
+    if not appointment:
+        send(sender_id, "У вас ще немає активних записів.", main_menu_kb())
+    else:
+        text = (
+            f"📋 Ваш поточний запис:\n\n"
+            f"🗂 Послуга: {appointment.service_group_name}\n"
+            f"📅 Дата: {appointment.appointment_date.strftime('%d.%m.%Y')}\n"
+            f"🕐 Час: {appointment.appointment_time.strftime('%H:%M')}\n"
+            f"🎫 Талон: {appointment.ticket_number or 'очікується'}\n"
+            f"📊 Статус: {appointment.status.value}"
+        )
+        send(sender_id, text, main_menu_kb())
+
+
+async def process_phone(sender_id: str, text: str, user_id: int):
+    phone = normalize_phone(text)
+    if not phone:
+        send(sender_id, msg.INVALID_PHONE)
+        return
+
+    await update_data(sender_id, phone=phone)
+    await set_state(sender_id, "confirm_phone")
+    send(sender_id, msg.CONFIRM_PHONE.format(phone=phone), confirm_phone_kb())
+
+
+async def phone_confirmed(sender_id: str, user_id: int):
+    data = await get_data(sender_id)
+    phone = data.get("phone")
+
+    async with get_session() as db:
+        from sqlalchemy import select
+        from core.models.user import User
+        result = await db.execute(select(User).where(User.id == user_id))
+        user = result.scalar_one_or_none()
+        if user:
+            await set_user_phone(db, user, phone)
+
+    try:
+        services = await queue_client.get_service_groups()
+    except Exception as e:
+        logger.error(f"Error fetching services: {e}")
+        send(sender_id, msg.APPOINTMENT_ERROR, main_menu_kb())
+        return
+
+    await set_state(sender_id, "choosing_service")
+    send(sender_id, msg.CHOOSE_SERVICE, services_kb(services))
+
+
+async def process_service(sender_id: str, text: str):
+    _, service_id, service_name = text.split(":", 2)
+    await update_data(sender_id, service_id=service_id, service_name=service_name)
+
+    today = date.today()
+    date_to = today + timedelta(days=settings.booking_days_ahead)
+
+    try:
+        slots = await queue_client.get_available_slots(service_id, today, date_to)
+    except Exception as e:
+        logger.error(f"Error fetching slots: {e}")
+        send(sender_id, msg.APPOINTMENT_ERROR, main_menu_kb())
+        return
+
+    if not slots:
+        send(sender_id, msg.NO_SLOTS, main_menu_kb())
+        await clear_state(sender_id)
+        return
+
+    await update_data(sender_id, slots={s.date.isoformat(): s.times for s in slots})
+    await set_state(sender_id, "choosing_date")
+    send(sender_id, msg.CHOOSE_DATE.format(service=service_name), dates_kb(slots))
+
+
+async def process_date(sender_id: str, text: str):
+    chosen_date = text.split(":")[1]
+    data = await get_data(sender_id)
+    slots = data.get("slots", {})
+    times = slots.get(chosen_date, [])
+
+    if not times:
+        send(sender_id, msg.NO_SLOTS, main_menu_kb())
+        await clear_state(sender_id)
+        return
+
+    await update_data(sender_id, chosen_date=chosen_date)
+    await set_state(sender_id, "choosing_time")
+    send(sender_id, msg.CHOOSE_TIME.format(date=chosen_date), times_kb(times))
+
+
+async def process_time(sender_id: str, text: str):
+    chosen_time = text[5:]  # відрізаємо "time:"
+    data = await get_data(sender_id)
+    await update_data(sender_id, chosen_time=chosen_time)
+    await set_state(sender_id, "confirming_appointment")
+    send(sender_id,
+        msg.CONFIRM_APPOINTMENT.format(
+            service=data["service_name"],
+            date=data["chosen_date"],
+            time=chosen_time,
+            phone=data["phone"],
+        ),
+        confirm_appointment_kb(),
+    )
+
+
+async def appointment_confirm(sender_id: str, user_id: int):
+    data = await get_data(sender_id)
+    phone = data["phone"]
+    service_id = data["service_id"]
+    service_name = data["service_name"]
+    chosen_date = date.fromisoformat(data["chosen_date"])
+    chosen_time = data["chosen_time"]
+
+    send(sender_id, "⏳ Створюємо ваш запис...")
+
+    try:
+        async with get_session() as db:
+            already = await has_appointment_today(db, phone, chosen_date)
+            if already:
+                active = await get_user_active_appointment(db, phone)
+                send(sender_id,
+                    msg.ALREADY_HAS_APPOINTMENT.format(
+                        ticket=active.ticket_number or "—",
+                        service=active.service_group_name,
+                        time=active.appointment_time.strftime("%H:%M"),
+                    ),
+                    main_menu_kb(),
+                )
+                await clear_state(sender_id)
+                return
+
+            from sqlalchemy import select
+            from core.models.user import User
+            result = await db.execute(select(User).where(User.id == user_id))
+            db_user = result.scalar_one_or_none()
+
+            appointment = await create_appointment(
+                db=db,
+                user=db_user,
+                phone=phone,
+                service_group_id=service_id,
+                service_group_name=service_name,
+                appointment_date=chosen_date,
+                appointment_time=datetime.strptime(chosen_time, "%H:%M").time(),
+                platform=Platform.VIBER,
+            )
+
+            booking = await queue_client.create_booking(
+                phone=phone,
+                group_id=service_id,
+                booking_date=chosen_date,
+                booking_time=chosen_time,
+            )
+
+            await confirm_appointment(
+                db=db,
+                appointment=appointment,
+                ticket_number=booking.ticket_number,
+                queue_booking_id=booking.booking_id,
+            )
+
+        send(sender_id,
+            msg.APPOINTMENT_SUCCESS.format(
+                service=service_name,
+                date=chosen_date.strftime("%d.%m.%Y"),
+                time=chosen_time,
+                ticket=booking.ticket_number,
+            ),
+            main_menu_kb(),
+        )
+
+    except Exception as e:
+        logger.error(f"Error creating appointment: {e}", exc_info=True)
+        send(sender_id, msg.APPOINTMENT_ERROR, main_menu_kb())
+
+    await clear_state(sender_id)
