@@ -20,10 +20,14 @@ async def viber_webhook(request: Request):
     body = await request.body()
     signature = request.headers.get("X-Viber-Content-Signature", "")
 
+    viber_request = viber.parse_request(body)
+
+    # Webhook verification event — пропускаємо перевірку підпису
+    if hasattr(viber_request, 'event') and viber_request.event == 'webhook':
+        return Response(content='{"status":0}', media_type="application/json")
+
     if not viber.verify_signature(body, signature):
         return Response(status_code=403)
-
-    viber_request = viber.parse_request(body)
 
     if isinstance(viber_request, ViberConversationStartedRequest):
         viber.send_messages(viber_request.sender.id, [
@@ -39,7 +43,7 @@ async def viber_webhook(request: Request):
         await handle_message(viber_request)
 
     return Response(content='{"status":0}', media_type="application/json")
-
+    
 
 async def handle_message(viber_request: ViberMessageRequest):
     sender_id = viber_request.sender.id
