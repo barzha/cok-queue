@@ -9,7 +9,7 @@ from viberbot.api.viber_requests import (
 
 from viber_bot.bot import viber
 from bot_core.messages import uk as msg
-from bot_core.keyboards.viber import main_menu_kb
+from viber_bot.keyboards.viber import main_menu_kb
 
 logger = logging.getLogger(__name__)
 app = FastAPI()
