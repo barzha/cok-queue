@@ -65,11 +65,11 @@ async def get_data(user_id: str) -> dict:
     return {}
 
 
-async def update_data(user_id: str, **kwargs):
+async def update_data(sender_id: str, **kwargs):
     redis = get_redis()
-    data = await get_data(user_id)
+    data = await get_data(sender_id)
     data.update(kwargs)
-    await redis.set(f"viber:data:{user_id}", json.dumps(data), ex=3600)
+    await redis.set(f"viber:data:{sender_id}", json.dumps(data), ex=3600)
 
 
 async def clear_state(user_id: str):
@@ -89,7 +89,7 @@ async def handle_viber_update(sender_id: str, sender_name: str, text: str):
             )
             user_id = user.id
 
-        await update_data(sender_id, user_id=user_id, platform="viber")
+        await update_data(sender_id, db_user_id=user_id, platform="viber")
 
         state = await get_state(sender_id)
 
