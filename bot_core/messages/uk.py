@@ -10,6 +10,12 @@ ASK_PHONE = """
 Формат: +380XXXXXXXXX або 0XXXXXXXXX
 """
 
+ASK_PHONE_VIBER = """
+📱 Натисніть кнопку нижче, щоб поділитися номером Viber, або введіть вручну.
+
+Формат: +380XXXXXXXXX або 0XXXXXXXXX
+"""
+
 INVALID_PHONE = """
 ❌ Невірний формат номеру. Спробуйте ще раз.
 

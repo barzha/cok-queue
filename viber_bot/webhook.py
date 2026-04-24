@@ -54,6 +54,14 @@ async def handle_message(viber_request: ViberMessageRequest):
     sender_id = viber_request.sender.id
     message_text = viber_request.message.text if hasattr(viber_request.message, "text") else ""
 
-    # Передаємо в FSM обробник
+    contact_phone = None
+    msg_obj = viber_request.message
+    if hasattr(msg_obj, "contact") and msg_obj.contact:
+        contact = msg_obj.contact
+        if isinstance(contact, dict):
+            contact_phone = contact.get("phone_number")
+        else:
+            contact_phone = getattr(contact, "phone_number", None)
+
     from viber_bot.fsm import handle_viber_update
-    await handle_viber_update(sender_id, viber_request.sender.name, message_text)
+    await handle_viber_update(sender_id, viber_request.sender.name, message_text, contact_phone=contact_phone)

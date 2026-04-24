@@ -1,3 +1,28 @@
+def request_phone_kb():
+    return {
+        "Type": "keyboard",
+        "DefaultHeight": False,
+        "Buttons": [
+            {
+                "ActionType": "share-phone",
+                "ActionBody": "share_phone",
+                "Text": "📱 Поділитись номером Viber",
+                "TextSize": "regular",
+                "Rows": 1,
+                "Columns": 6,
+            },
+            {
+                "ActionType": "reply",
+                "ActionBody": "cancel",
+                "Text": "❌ Скасувати",
+                "TextSize": "regular",
+                "Rows": 1,
+                "Columns": 6,
+            },
+        ],
+    }
+
+
 def main_menu_kb():
     return {
         "Type": "keyboard",

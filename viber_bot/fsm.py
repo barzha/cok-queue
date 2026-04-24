@@ -26,6 +26,7 @@ from bot_core.messages import uk as msg
 from viber_bot.keyboards.viber import (
     main_menu_kb,
     confirm_phone_kb,
+    request_phone_kb,
     services_kb,
     dates_kb,
     times_kb,
@@ -77,7 +78,7 @@ async def clear_state(user_id: str):
     await redis.delete(f"viber:state:{user_id}")
 
 
-async def handle_viber_update(sender_id: str, sender_name: str, text: str):
+async def handle_viber_update(sender_id: str, sender_name: str, text: str, contact_phone: str | None = None):
     """Головний обробник повідомлень Viber."""
     try:
         # Реєструємо або знаходимо користувача
@@ -104,7 +105,10 @@ async def handle_viber_update(sender_id: str, sender_name: str, text: str):
             await cmd_cancel(sender_id)
 
         elif state == "waiting_phone":
-            await process_phone(sender_id, text, user_id)
+            if contact_phone:
+                await process_phone(sender_id, contact_phone, user_id)
+            elif text:
+                await process_phone(sender_id, text, user_id)
 
         elif state == "confirm_phone":
             if text == "phone_confirm":
@@ -140,7 +144,7 @@ async def handle_viber_update(sender_id: str, sender_name: str, text: str):
 async def cmd_start_appointment(sender_id: str):
     await clear_state(sender_id)
     await set_state(sender_id, "waiting_phone")
-    send(sender_id, msg.ASK_PHONE)
+    send(sender_id, msg.ASK_PHONE_VIBER, request_phone_kb())
 
 
 async def cmd_cancel(sender_id: str):
@@ -195,6 +199,19 @@ async def phone_confirmed(sender_id: str, user_id: int):
         user = result.scalar_one_or_none()
         if user:
             await set_user_phone(db, user, phone)
+
+        active = await get_user_active_appointment(db, phone)
+        if active and active.appointment_date >= date.today():
+            send(sender_id,
+                msg.ALREADY_HAS_APPOINTMENT.format(
+                    ticket=active.ticket_number or "—",
+                    service=active.service_group_name,
+                    time=active.appointment_time.strftime("%H:%M"),
+                ),
+                main_menu_kb(),
+            )
+            await clear_state(sender_id)
+            return
 
     try:
         services = await queue_client.get_service_groups()
