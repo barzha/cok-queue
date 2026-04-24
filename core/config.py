@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     queue_api_base_url: str = Field(..., description="Base URL зовнішнього API черги")
     queue_api_key: str = Field(..., description="API ключ для авторизації в API черги")
     queue_api_timeout: int = Field(default=10)
+    queue_terminal_key: str = Field(default="", description="Ключ термінала системи черги")
 
     # --- Наш API ---
     api_host: str = Field(default="0.0.0.0")
