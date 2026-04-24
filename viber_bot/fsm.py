@@ -81,7 +81,6 @@ async def clear_state(user_id: str):
 async def handle_viber_update(sender_id: str, sender_name: str, text: str, contact_phone: str | None = None):
     """Головний обробник повідомлень Viber."""
     try:
-        # Реєструємо або знаходимо користувача
         async with get_session() as db:
             user = await get_or_create_viber_user(
                 db=db,
@@ -94,17 +93,21 @@ async def handle_viber_update(sender_id: str, sender_name: str, text: str, conta
 
         state = await get_state(sender_id)
 
-        # Головне меню
-        if text in ("start_appointment",) and state is None:
+        # Ці команди завжди спрацьовують незалежно від стану
+        if text == "start_appointment":
             await cmd_start_appointment(sender_id)
+            return
 
-        elif text == "my_appointment":
+        if text == "my_appointment":
             await cmd_my_appointment(sender_id, user_id)
+            return
 
-        elif text == "cancel":
+        if text == "cancel":
             await cmd_cancel(sender_id)
+            return
 
-        elif state == "waiting_phone":
+        # Далі — стан-залежні обробники
+        if state == "waiting_phone":
             if contact_phone:
                 await process_phone(sender_id, contact_phone, user_id)
             elif text:
@@ -133,7 +136,6 @@ async def handle_viber_update(sender_id: str, sender_name: str, text: str, conta
                 await appointment_confirm(sender_id, user_id)
 
         else:
-            # Будь-яке інше повідомлення — показуємо меню
             send(sender_id, msg.WELCOME, main_menu_kb())
 
     except Exception as e:
