@@ -2,10 +2,11 @@ def request_phone_kb():
     return {
         "Type": "keyboard",
         "DefaultHeight": False,
+        "min_api_version": "3",
         "Buttons": [
             {
                 "ActionType": "share-phone",
-                "ActionBody": "share_phone",
+                "ActionBody": "Поділитись номером",
                 "Text": "📱 Поділитись номером Viber",
                 "TextSize": "regular",
                 "Rows": 1,
