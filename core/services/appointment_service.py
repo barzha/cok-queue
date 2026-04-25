@@ -1,17 +1,17 @@
-from datetime import date, time, datetime, timezone
-from sqlalchemy import select, and_
+from datetime import date, time
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.models.appointment import Appointment, AppointmentStatus, Platform
 from core.models.user import User
 
 
-async def has_appointment_today(
+async def has_appointment_on_date(
     db: AsyncSession,
     phone: str,
     check_date: date,
 ) -> bool:
-    from sqlalchemy import text
+    """Чи є у цього телефону активний запис на конкретну дату."""
     result = await db.execute(
         text("""
             SELECT id FROM appointments
@@ -20,9 +20,13 @@ async def has_appointment_today(
               AND status NOT IN ('cancelled', 'missed')
             LIMIT 1
         """),
-        {"phone": phone, "check_date": check_date}
+        {"phone": phone, "check_date": check_date},
     )
     return result.fetchone() is not None
+
+
+# Старе ім'я лишаємо як alias для зворотної сумісності з потенційним кодом.
+has_appointment_today = has_appointment_on_date
 
 
 async def create_appointment(

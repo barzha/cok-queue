@@ -1,8 +1,7 @@
 from aiogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton,
-    ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove,
+    ReplyKeyboardMarkup, KeyboardButton,
 )
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from datetime import date
 
@@ -19,10 +18,12 @@ def phone_confirm_kb() -> InlineKeyboardMarkup:
 def services_kb(services: list) -> InlineKeyboardMarkup:
     builder = InlineKeyboardBuilder()
     for service in services:
+        # callback_data Telegram: ліміт 64 байти. Передаємо тільки id,
+        # імʼя дістаємо з services_map у FSM state.
         builder.row(
             InlineKeyboardButton(
                 text=service.name,
-                callback_data=f"service:{service.id}:{service.name}",
+                callback_data=f"service:{service.id}",
             )
         )
     builder.row(InlineKeyboardButton(text="❌ Скасувати", callback_data="cancel"))

@@ -1,7 +1,8 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery, Contact
+from aiogram.types import Message, CallbackQuery, ReplyKeyboardRemove
 from aiogram.fsm.context import FSMContext
+from sqlalchemy import select
 
 from bot_core.keyboards.appointment import (
     phone_confirm_kb,
@@ -14,31 +15,29 @@ from bot_core.keyboards.appointment import (
 )
 from bot_core.states import AppointmentFlow
 from bot_core.messages import uk as msg
-from bot_core.keyboards.appointment import (
-    phone_confirm_kb,
-    services_kb,
-    dates_kb,
-    times_kb,
-    confirm_appointment_kb,
-    main_menu_kb,
-)
 from core.database import get_session
+from core.models.user import User
+from core.models.appointment import Platform
 from core.services.user_service import set_user_phone
 from core.services.appointment_service import (
-    has_appointment_today,
+    has_appointment_on_date,
     create_appointment,
-    confirm_appointment,
     get_user_active_appointment,
 )
-from core.services.queue_api_client import queue_client
+from core.services.queue_api_client import queue_client, QueueApiError
 from core.utils.phone import normalize_phone
-from core.models.appointment import Platform
 from core.config import settings
 
 import logging
 
 logger = logging.getLogger(__name__)
 router = Router()
+
+
+def _parse_time(value: str):
+    """Перетворює "HH:MM" або "H:MM" → datetime.time."""
+    h, m = value.strip().split(":", 1)
+    return datetime.strptime(f"{int(h):02d}:{int(m):02d}", "%H:%M").time()
 
 
 # ── Старт запису ──────────────────────────────────────────────────────────────
@@ -63,7 +62,6 @@ async def process_contact(message: Message, state: FSMContext):
         await message.answer(msg.INVALID_PHONE)
         return
 
-    from aiogram.types import ReplyKeyboardRemove
     await state.update_data(phone=phone)
     await message.answer(
         msg.CONFIRM_PHONE.format(phone=phone),
@@ -80,7 +78,6 @@ async def process_contact(message: Message, state: FSMContext):
 async def process_phone(message: Message, state: FSMContext):
     # Якщо користувач ввів номер вручну
     if message.text == "❌ Скасувати":
-        from aiogram.types import ReplyKeyboardRemove
         await state.clear()
         await message.answer(
             msg.CANCEL_PROMPT,
@@ -94,7 +91,6 @@ async def process_phone(message: Message, state: FSMContext):
         await message.answer(msg.INVALID_PHONE)
         return
 
-    from aiogram.types import ReplyKeyboardRemove
     await state.update_data(phone=phone)
     await message.answer(
         msg.CONFIRM_PHONE.format(phone=phone),
@@ -118,19 +114,11 @@ async def phone_change(callback: CallbackQuery, state: FSMContext):
 async def phone_confirmed(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     phone = data["phone"]
-    user = data.get("user")
+    user_id = data.get("user_id")
 
     # Зберігаємо телефон користувача в БД
-    async with get_session() as db:
-        from core.services.user_service import get_user_by_phone
-        db_user = data.get("db_user_id")
-
-        # Отримуємо user з state або шукаємо в БД
-        # user_id зберігається middleware при старті
-        user_id = data.get("user_id")
-        if user_id:
-            from sqlalchemy import select
-            from core.models.user import User
+    if user_id:
+        async with get_session() as db:
             result = await db.execute(
                 select(User).where(User.id == user_id)
             )
@@ -141,14 +129,17 @@ async def phone_confirmed(callback: CallbackQuery, state: FSMContext):
     # Отримуємо групи послуг
     try:
         services = await queue_client.get_service_groups()
-    except Exception as e:
+    except (QueueApiError, Exception) as e:
         logger.error(f"Error fetching service groups: {e}")
         await callback.message.edit_text(msg.APPOINTMENT_ERROR)
         await state.clear()
         await callback.answer()
         return
 
-    await state.update_data(phone=phone)
+    # Зберігаємо мапу id → name, щоб не пхати name у callback_data (ліміт 64 байти)
+    services_map = {str(s.id): s.name for s in services}
+
+    await state.update_data(phone=phone, services_map=services_map)
     await callback.message.edit_text(
         msg.CHOOSE_SERVICE,
         reply_markup=services_kb(services),
@@ -161,17 +152,27 @@ async def phone_confirmed(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(AppointmentFlow.choosing_service, F.data.startswith("service:"))
 async def process_service(callback: CallbackQuery, state: FSMContext):
-    _, service_id, service_name = callback.data.split(":", 2)
+    service_id = callback.data.split(":", 1)[1]
+    data = await state.get_data()
+    services_map = data.get("services_map", {})
+    service_name = services_map.get(service_id)
+
+    if not service_name:
+        # Сесія застаріла — користувач повертається до вибору
+        await callback.message.edit_text(msg.APPOINTMENT_ERROR)
+        await state.clear()
+        await callback.answer()
+        return
+
     await state.update_data(service_id=service_id, service_name=service_name)
 
     # Отримуємо доступні слоти
     today = date.today()
-    from datetime import timedelta
     date_to = today + timedelta(days=settings.booking_days_ahead)
 
     try:
         slots = await queue_client.get_available_slots(service_id, today, date_to)
-    except Exception as e:
+    except (QueueApiError, Exception) as e:
         logger.error(f"Error fetching slots: {e}")
         await callback.message.edit_text(msg.APPOINTMENT_ERROR)
         await state.clear()
@@ -198,7 +199,7 @@ async def process_service(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(AppointmentFlow.choosing_date, F.data.startswith("date:"))
 async def process_date(callback: CallbackQuery, state: FSMContext):
-    chosen_date = callback.data.split(":")[1]
+    chosen_date = callback.data.split(":", 1)[1]
     data = await state.get_data()
     slots = data.get("slots", {})
     times = slots.get(chosen_date, [])
@@ -223,7 +224,7 @@ async def process_date(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(AppointmentFlow.choosing_time, F.data.startswith("time:"))
 async def process_time(callback: CallbackQuery, state: FSMContext):
     # Беремо все після першого "time:" щоб не різати час по ":"
-    chosen_time = callback.data[5:]  # відрізаємо "time:"
+    chosen_time = callback.data[len("time:"):]
     data = await state.get_data()
 
     await state.update_data(chosen_time=chosen_time)
@@ -252,7 +253,7 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
     service_id = data["service_id"]
     service_name = data["service_name"]
     chosen_date = date.fromisoformat(data["chosen_date"])
-    chosen_time = data["chosen_time"]
+    chosen_time_str = data["chosen_time"]
     platform_str = data.get("platform", "telegram")
     platform = Platform.TELEGRAM if platform_str == "telegram" else Platform.VIBER
     user_id = data.get("user_id")
@@ -260,9 +261,18 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
     await callback.message.edit_text("⏳ Створюємо ваш запис...")
 
     try:
-        # Перевіряємо чи нема вже запису на цей день
+        chosen_time_obj = _parse_time(chosen_time_str)
+    except ValueError as e:
+        logger.error(f"Invalid time format '{chosen_time_str}': {e}")
+        await callback.message.edit_text(msg.APPOINTMENT_ERROR)
+        await state.clear()
+        await callback.answer()
+        return
+
+    # ── Крок 1: перевіряємо чи нема вже запису на цей день ──────────────────
+    try:
         async with get_session() as db:
-            already = await has_appointment_today(db, phone, chosen_date)
+            already = await has_appointment_on_date(db, phone, chosen_date)
             if already:
                 active = await get_user_active_appointment(db, phone)
                 await callback.message.edit_text(
@@ -273,23 +283,64 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
                     ),
                     reply_markup=main_menu_kb(),
                 )
-                await state.set_state(None)
+                await state.clear()
                 await callback.answer()
                 return
 
-            # Отримуємо user з БД
-            from sqlalchemy import select
-            from core.models.user import User
+            # Перевіряємо що користувач у БД існує
             result = await db.execute(select(User).where(User.id == user_id))
             db_user = result.scalar_one_or_none()
-
             if not db_user:
                 await callback.message.edit_text(msg.APPOINTMENT_ERROR)
                 await state.clear()
                 await callback.answer()
                 return
+    except Exception as e:
+        logger.error(f"Error during pre-booking check: {e}")
+        await callback.message.edit_text(msg.APPOINTMENT_ERROR)
+        await state.clear()
+        await callback.answer()
+        return
 
-            # Створюємо запис в нашій БД
+    # ── Крок 2: бронюємо в АСТОР ПЕРЕД локальним записом ───────────────────
+    # Якщо тут впаде — у нашій БД нічого не лишиться "висячого".
+    try:
+        booking = await queue_client.create_booking(
+            phone=phone,
+            group_id=service_id,
+            booking_date=chosen_date,
+            booking_time=chosen_time_str,
+            group_name=service_name,
+        )
+    except QueueApiError as e:
+        logger.error(f"Queue API rejected booking: {e}")
+        await callback.message.edit_text(msg.APPOINTMENT_ERROR)
+        await state.clear()
+        await callback.answer()
+        return
+    except Exception as e:
+        logger.error(f"Unexpected error calling queue API: {e}")
+        await callback.message.edit_text(msg.APPOINTMENT_ERROR)
+        await state.clear()
+        await callback.answer()
+        return
+
+    # ── Крок 3: записуємо вже підтверджений запис у нашу БД ────────────────
+    try:
+        async with get_session() as db:
+            result = await db.execute(select(User).where(User.id == user_id))
+            db_user = result.scalar_one_or_none()
+            if not db_user:
+                # Дуже малоймовірно після перевірки вище, але буваємо параноїками
+                logger.error(
+                    f"User {user_id} disappeared between pre-check and insert; "
+                    f"booking {booking.booking_id} зависла в АСТОР"
+                )
+                await callback.message.edit_text(msg.APPOINTMENT_ERROR)
+                await state.clear()
+                await callback.answer()
+                return
+
             appointment = await create_appointment(
                 db=db,
                 user=db_user,
@@ -297,42 +348,42 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
                 service_group_id=service_id,
                 service_group_name=service_name,
                 appointment_date=chosen_date,
-                appointment_time=datetime.strptime(chosen_time, "%H:%M").time(),
+                appointment_time=chosen_time_obj,
                 platform=platform,
             )
-
-            # Надсилаємо бронювання до системи черги
-            booking = await queue_client.create_booking(
-                phone=phone,
-                group_id=service_id,
-                booking_date=chosen_date,
-                booking_time=chosen_time,
-            )
-
-            # Підтверджуємо в нашій БД
-            await confirm_appointment(
-                db=db,
-                appointment=appointment,
-                ticket_number=booking.ticket_number,
-                queue_booking_id=booking.booking_id,
-            )
+            appointment.ticket_number = booking.ticket_number
+            appointment.queue_booking_id = booking.booking_id
+            from core.models.appointment import AppointmentStatus
+            appointment.status = AppointmentStatus.CONFIRMED
+            db.add(appointment)
+            await db.flush()
 
         await callback.message.edit_text(
             msg.APPOINTMENT_SUCCESS.format(
                 service=service_name,
                 date=chosen_date.strftime("%d.%m.%Y"),
-                time=chosen_time,
+                time=chosen_time_str,
+                ticket=booking.ticket_number,
+            ),
+            reply_markup=main_menu_kb(),
+        )
+    except Exception as e:
+        # Бронювання в АСТОР є, а у нас — ні. Користувача попереджаємо,
+        # але показуємо номер талона з АСТОР, щоб він міг прийти.
+        logger.error(
+            f"Local DB write failed after successful AСТОР booking "
+            f"{booking.booking_id} (ticket {booking.ticket_number}): {e}"
+        )
+        await callback.message.edit_text(
+            msg.APPOINTMENT_SUCCESS.format(
+                service=service_name,
+                date=chosen_date.strftime("%d.%m.%Y"),
+                time=chosen_time_str,
                 ticket=booking.ticket_number,
             ),
             reply_markup=main_menu_kb(),
         )
 
-    except Exception as e:
-        logger.error(f"Error creating appointment: {e}")
-        await callback.message.edit_text(msg.APPOINTMENT_ERROR)
-
-    await state.clear()
-    await state.update_data(phone=phone)
     await state.clear()
     await callback.answer()
 
@@ -341,7 +392,7 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "cancel")
 async def cancel_handler(callback: CallbackQuery, state: FSMContext):
-    await state.set_state(None)
+    await state.clear()
     await callback.message.edit_text(
         msg.CANCEL_PROMPT,
         reply_markup=main_menu_kb(),

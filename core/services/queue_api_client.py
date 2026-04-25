@@ -2,6 +2,7 @@
 Клієнт до API системи електронної черги АСТОР.
 Base URL: https://echerg.cherkasyoblenergo.com/echerg
 """
+import asyncio
 import logging
 from datetime import date
 from dataclasses import dataclass
@@ -13,6 +14,10 @@ from core.config import settings
 logger = logging.getLogger(__name__)
 
 COK_ID = 1  # ID Центрального ЦОК
+
+
+class QueueApiError(Exception):
+    """Помилка взаємодії з API АСТОР (включно з логічними відмовами)."""
 
 
 @dataclass
@@ -42,6 +47,7 @@ class QueueApiClient:
         self.cok_id = COK_ID
         self.timeout = 15
         self._session_cookie: str | None = None
+        self._session_lock = asyncio.Lock()
 
     async def _get_session(self) -> dict:
         """
@@ -68,24 +74,36 @@ class QueueApiClient:
         return headers
 
     async def _ensure_session(self):
-        """Отримати сесію якщо ще немає."""
-        if not self._session_cookie:
-            await self._get_session()
+        """Отримати сесію якщо ще немає. Захищено locks щоб не дублювати при паралельних запитах."""
+        if self._session_cookie:
+            return
+        async with self._session_lock:
+            if not self._session_cookie:  # double-check після lock
+                await self._get_session()
+
+    def _invalidate_session(self):
+        """Скидає поточний cookie — наступний запит отримає новий."""
+        self._session_cookie = None
 
     async def get_service_groups(self) -> list[ServiceGroup]:
         """Отримати список груп послуг."""
         await self._ensure_session()
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.get(
-                f"{self.base_url}/getListPosiGroup",
-                headers=self._get_headers(),
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.get(
+                    f"{self.base_url}/getListPosiGroup",
+                    headers=self._get_headers(),
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.HTTPError as e:
+            raise QueueApiError(f"getListPosiGroup HTTP error: {e}") from e
 
         if data.get("Result") != 1:
-            logger.error(f"getListPosiGroup error: {data.get('ErrorText')}")
+            err = data.get("ErrorText")
+            logger.error(f"getListPosiGroup error: {err}")
+            self._invalidate_session()
             return []
 
         return [
@@ -105,20 +123,24 @@ class QueueApiClient:
         """Отримати доступні слоти."""
         await self._ensure_session()
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.get(
-                f"{self.base_url}/getAllowedDay",
-                params={
-                    "ID_COK": self.cok_id,
-                    "ID_GROUP": group_id,
-                },
-                headers=self._get_headers(),
-            )
-            resp.raise_for_status()
-            days_data = resp.json()
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.get(
+                    f"{self.base_url}/getAllowedDay",
+                    params={
+                        "ID_COK": self.cok_id,
+                        "ID_GROUP": group_id,
+                    },
+                    headers=self._get_headers(),
+                )
+                resp.raise_for_status()
+                days_data = resp.json()
+        except httpx.HTTPError as e:
+            raise QueueApiError(f"getAllowedDay HTTP error: {e}") from e
 
         if days_data.get("Result") != 1:
             logger.error(f"getAllowedDay error: {days_data.get('ErrorText')}")
+            self._invalidate_session()
             return []
 
         allowed_days = [
@@ -158,8 +180,11 @@ class QueueApiClient:
                         slot_date = date(int(year), int(month), int(day))
                         slots.append(TimeSlot(date=slot_date, times=times))
 
-                except Exception as e:
-                    logger.error(f"getListEmptyTime error for {day_str}: {e}")
+                except httpx.HTTPError as e:
+                    logger.error(f"getListEmptyTime HTTP error for {day_str}: {e}")
+                    continue
+                except (ValueError, KeyError) as e:
+                    logger.error(f"getListEmptyTime parse error for {day_str}: {e}")
                     continue
 
         return slots
@@ -200,21 +225,25 @@ class QueueApiClient:
             },
         }
 
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.post(
-                f"{self.base_url}/setReservedTime",
-                json=payload,
-                headers=self._get_headers(),
-            )
-            resp.raise_for_status()
-            data = resp.json()
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                resp = await client.post(
+                    f"{self.base_url}/setReservedTime",
+                    json=payload,
+                    headers=self._get_headers(),
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.HTTPError as e:
+            self._invalidate_session()
+            raise QueueApiError(f"setReservedTime HTTP error: {e}") from e
 
         if data.get("Result") != 1:
             error = data.get("ErrorText", "Unknown error")
             logger.error(f"setReservedTime error: {error}")
             # Скидаємо сесію — можливо протухла
-            self._session_cookie = None
-            raise Exception(f"Booking failed: {error}")
+            self._invalidate_session()
+            raise QueueApiError(f"Booking failed: {error}")
 
         ticket_number = str(data.get("Value", ""))
         booking_id = f"{date_str}_{group_id}_{booking_time}_{phone[-4:]}"
@@ -226,9 +255,15 @@ class QueueApiClient:
         )
 
     async def cancel_booking(self, booking_id: str) -> bool:
-        """Скасування — не реалізовано в API."""
-        logger.warning(f"Cancel not supported: {booking_id}")
-        return True
+        """
+        Скасування — не реалізовано в API АСТОР.
+        Викидаємо явну помилку, щоб викликачі не вважали скасування успішним.
+        """
+        logger.warning(f"Cancel requested but not supported by АСТОР API: {booking_id}")
+        raise NotImplementedError(
+            "Скасування бронювання через API АСТОР не підтримується. "
+            "Користувачу слід звернутись до адміністратора ЦОК."
+        )
 
 
 # Singleton

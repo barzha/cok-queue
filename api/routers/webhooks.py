@@ -51,6 +51,11 @@ async def booking_status_webhook(
         appointment.status = status_map[payload.status]
         db.add(appointment)
         await db.flush()
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported status: {payload.status}",
+        )
 
     user = await get_user_by_id(db, appointment.user_id)
     if user:
