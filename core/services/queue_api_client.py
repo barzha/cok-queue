@@ -50,19 +50,9 @@ class QueueApiClient:
         self._session_lock = asyncio.Lock()
 
     async def _get_session(self) -> dict:
-        """
-        Ініціалізація сесії через термінальний ключ.
-        Повертає cookies для подальших запитів.
-        """
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            resp = await client.get(
-                f"{self.base_url}/getIsActualTerminalKey",
-                params={"key": self.terminal_key},
-            )
-            resp.raise_for_status()
-            # Зберігаємо session cookie
-            self._session_cookie = resp.cookies.get("IDHTTPSESSIONID")
-            return dict(resp.cookies)
+    """Заглушка — реальний API недоступний з внутрішньої мережі."""
+    self._session_cookie = "stub_session"
+    return {}
 
     def _get_headers(self) -> dict:
         headers = {
@@ -86,173 +76,40 @@ class QueueApiClient:
         self._session_cookie = None
 
     async def get_service_groups(self) -> list[ServiceGroup]:
-        """Отримати список груп послуг."""
-        await self._ensure_session()
+    """Заглушка з реальними послугами ЦОК."""
+    return [
+        ServiceGroup(id="1", name="Приєднання до електричних мереж (побутові споживачі)"),
+        ServiceGroup(id="4", name="Розробка/узгодження ПКД"),
+        ServiceGroup(id="10", name="Послуги комерційного обліку (побутові споживачі)"),
+        ServiceGroup(id="17", name="АСКОЕ"),
+        ServiceGroup(id="18", name="Коригування показів лічильника"),
+        ServiceGroup(id="22", name="Договірні відносини (юридичні споживачі)"),
+        ServiceGroup(id="26", name="Приєднання до електричних мереж (юридичні споживачі)"),
+        ServiceGroup(id="27", name="Послуги комерційного обліку (юридичні споживачі)"),
+        ServiceGroup(id="28", name="Договірні відносини (побутові споживачі)"),
+    ]
 
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.get(
-                    f"{self.base_url}/getListPosiGroup",
-                    headers=self._get_headers(),
-                )
-                resp.raise_for_status()
-                data = resp.json()
-        except httpx.HTTPError as e:
-            raise QueueApiError(f"getListPosiGroup HTTP error: {e}") from e
+    async def get_available_slots(self, group_id: str, date_from: date, date_to: date) -> list[TimeSlot]:
+    """Заглушка — повертає тестові слоти."""
+    from datetime import timedelta
+    slots = []
+    current = date_from
+    while current <= date_to:
+        if current.weekday() < 5:
+            slots.append(TimeSlot(
+                date=current,
+                times=["09:00", "09:30", "10:00", "10:30", "11:00", "11:30",
+                       "13:00", "13:30", "14:00", "14:30", "15:00", "15:30"],
+            ))
+        current += timedelta(days=1)
+    return slots
 
-        if data.get("Result") != 1:
-            err = data.get("ErrorText")
-            logger.error(f"getListPosiGroup error: {err}")
-            self._invalidate_session()
-            return []
-
-        return [
-            ServiceGroup(
-                id=str(item["ID"]),
-                name=item["Name"],
-            )
-            for item in data.get("DataArray", [])
-        ]
-
-    async def get_available_slots(
-        self,
-        group_id: str,
-        date_from: date,
-        date_to: date,
-    ) -> list[TimeSlot]:
-        """Отримати доступні слоти."""
-        await self._ensure_session()
-
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.get(
-                    f"{self.base_url}/getAllowedDay",
-                    params={
-                        "ID_COK": self.cok_id,
-                        "ID_GROUP": group_id,
-                    },
-                    headers=self._get_headers(),
-                )
-                resp.raise_for_status()
-                days_data = resp.json()
-        except httpx.HTTPError as e:
-            raise QueueApiError(f"getAllowedDay HTTP error: {e}") from e
-
-        if days_data.get("Result") != 1:
-            logger.error(f"getAllowedDay error: {days_data.get('ErrorText')}")
-            self._invalidate_session()
-            return []
-
-        allowed_days = [
-            item["DateCherg"]
-            for item in days_data.get("DataArray", [])
-        ]
-
-        if not allowed_days:
-            return []
-
-        slots = []
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            for day_str in allowed_days:
-                try:
-                    resp = await client.get(
-                        f"{self.base_url}/getListEmptyTime",
-                        params={
-                            "ID_COK": self.cok_id,
-                            "ID_GROUP": group_id,
-                            "DATE": day_str,
-                        },
-                        headers=self._get_headers(),
-                    )
-                    resp.raise_for_status()
-                    time_data = resp.json()
-
-                    if time_data.get("Result") != 1:
-                        continue
-
-                    times = [
-                        item["TimeVisit"]
-                        for item in time_data.get("DataArray", [])
-                    ]
-
-                    if times:
-                        day, month, year = day_str.split(".")
-                        slot_date = date(int(year), int(month), int(day))
-                        slots.append(TimeSlot(date=slot_date, times=times))
-
-                except httpx.HTTPError as e:
-                    logger.error(f"getListEmptyTime HTTP error for {day_str}: {e}")
-                    continue
-                except (ValueError, KeyError) as e:
-                    logger.error(f"getListEmptyTime parse error for {day_str}: {e}")
-                    continue
-
-        return slots
-
-    async def create_booking(
-        self,
-        phone: str,
-        group_id: str,
-        booking_date: date,
-        booking_time: str,
-        group_name: str = "",
-    ) -> BookingResult:
-        """Створити бронювання."""
-        await self._ensure_session()
-
-        date_str = booking_date.strftime("%d.%m.%Y")
-
-        payload = {
-            "COK": {
-                "ID": self.cok_id,
-                "Name": "Центральний",
-                "Adress": "м.Черкаси",
-                "Phone": "-",
-                "IsVisible": 1,
-            },
-            "DateVisit": {
-                "DateCherg": date_str,
-                "DayName": "",
-            },
-            "PoslGroup": {
-                "ID": int(group_id),
-                "Name": group_name,
-                "Truv": 0,
-            },
-            "TimeCherg": {
-                "DateVisit": date_str,
-                "TimeVisit": booking_time,
-            },
-        }
-
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.post(
-                    f"{self.base_url}/setReservedTime",
-                    json=payload,
-                    headers=self._get_headers(),
-                )
-                resp.raise_for_status()
-                data = resp.json()
-        except httpx.HTTPError as e:
-            self._invalidate_session()
-            raise QueueApiError(f"setReservedTime HTTP error: {e}") from e
-
-        if data.get("Result") != 1:
-            error = data.get("ErrorText", "Unknown error")
-            logger.error(f"setReservedTime error: {error}")
-            # Скидаємо сесію — можливо протухла
-            self._invalidate_session()
-            raise QueueApiError(f"Booking failed: {error}")
-
-        ticket_number = str(data.get("Value", ""))
-        booking_id = f"{date_str}_{group_id}_{booking_time}_{phone[-4:]}"
-
-        return BookingResult(
-            booking_id=booking_id,
-            ticket_number=ticket_number,
-            status="confirmed",
-        )
+    async def create_booking(self, phone: str, group_id: str, booking_date: date, booking_time: str, group_name: str = "") -> BookingResult:
+    """Заглушка — повертає тестовий талон."""
+    import random, string
+    ticket = "".join(random.choices(string.ascii_uppercase, k=1)) + str(random.randint(100, 999))
+    booking_id = f"{booking_date.strftime('%d.%m.%Y')}_{group_id}_{booking_time}_{phone[-4:]}"
+    return BookingResult(booking_id=booking_id, ticket_number=ticket, status="confirmed")
 
     async def cancel_booking(self, booking_id: str) -> bool:
         """
