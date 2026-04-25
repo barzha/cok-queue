@@ -17,10 +17,38 @@ logger = logging.getLogger(__name__)
 
 def register_webhook():
     """Реєструємо webhook в Viber."""
-    from viberbot.api.bot_configuration import BotConfiguration
-    response = viber.set_webhook(settings.viber_webhook_url)
-    logger.info(f"Viber webhook registered: {response}")
+    import urllib.request
+    import json
+    
+    data = json.dumps({
+        'url': settings.viber_webhook_url,
+        'event_types': [
+            'delivered', 'seen', 'failed', 
+            'subscribed', 'unsubscribed', 'conversation_started'
+        ],
+        'send_name': True,
+        'send_photo': True,
+    }).encode('utf-8')
 
+    req = urllib.request.Request(
+        'https://chatapi.viber.com/pa/set_webhook',
+        data=data,
+        headers={
+            'X-Viber-Auth-Token': settings.viber_bot_token,
+            'Content-Type': 'application/json',
+        }
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            result = json.loads(resp.read().decode())
+            logger.info(f"Viber webhook response: {result}")
+            if result.get('status') == 0:
+                logger.info("Viber webhook registered successfully")
+            else:
+                logger.warning(f"Viber webhook registration issue: {result}")
+    except Exception as e:
+        logger.error(f"Viber webhook registration failed: {e}")
+        # Не падаємо — сервер все одно запускається
 
 async def main():
     logger.info("Starting Viber bot...")
