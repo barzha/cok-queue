@@ -76,8 +76,9 @@ async def process_contact(message: Message, state: FSMContext):
 
 @router.message(AppointmentFlow.waiting_phone)
 async def process_phone(message: Message, state: FSMContext):
-    # Якщо користувач ввів номер вручну
+    # Ручний ввід заборонено — тільки через кнопку "Поділитись номером"
     if message.text == "❌ Скасувати":
+        from aiogram.types import ReplyKeyboardRemove
         await state.clear()
         await message.answer(
             msg.CANCEL_PROMPT,
@@ -85,22 +86,11 @@ async def process_phone(message: Message, state: FSMContext):
         )
         return
 
-    phone = normalize_phone(message.text or "")
-
-    if not phone:
-        await message.answer(msg.INVALID_PHONE)
-        return
-
-    await state.update_data(phone=phone)
     await message.answer(
-        msg.CONFIRM_PHONE.format(phone=phone),
-        reply_markup=ReplyKeyboardRemove(),
+        "⚠️ Будь ласка, використовуйте кнопку '📱 Поділитись номером' для передачі номеру телефону.\n\n"
+        "Це необхідно для підтвердження вашої особи.",
+        reply_markup=request_phone_kb(),
     )
-    await message.answer(
-        "Підтвердіть номер:",
-        reply_markup=phone_confirm_kb(),
-    )
-    await state.set_state(AppointmentFlow.confirm_phone)
 
 
 @router.callback_query(AppointmentFlow.confirm_phone, F.data == "phone_change")
