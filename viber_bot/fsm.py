@@ -112,10 +112,10 @@ async def handle_viber_update(sender_id: str, sender_name: str, text: str, conta
                 await process_phone(sender_id, contact_phone, user_id)
             else:
         # Ручний ввід заборонено
-        send(sender_id,
-            "⚠️ Будь ласка, натисніть кнопку нижче щоб поділитися номером телефону.",
-            request_phone_kb(),
-        )
+                send(sender_id,
+                     "⚠️ Будь ласка, натисніть кнопку нижче щоб поділитися номером телефону.",
+                     request_phone_kb(),
+                )
 
         elif state == "confirm_phone":
             if text == "phone_confirm":
