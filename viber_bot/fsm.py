@@ -190,42 +190,6 @@ async def process_phone(sender_id: str, text: str, user_id: int):
     send(sender_id, msg.CONFIRM_PHONE.format(phone=phone), confirm_phone_kb())
 
 
-async def phone_confirmed(sender_id: str, user_id: int):
-    data = await get_data(sender_id)
-    phone = data.get("phone")
-
-    async with get_session() as db:
-        from sqlalchemy import select
-        from core.models.user import User
-        result = await db.execute(select(User).where(User.id == user_id))
-        user = result.scalar_one_or_none()
-        if user:
-            await set_user_phone(db, user, phone)
-
-        active = await get_user_active_appointment(db, phone)
-        if active and active.appointment_date >= date.today():
-            send(sender_id,
-                msg.ALREADY_HAS_APPOINTMENT.format(
-                    ticket=active.ticket_number or "—",
-                    service=active.service_group_name,
-                    time=active.appointment_time.strftime("%H:%M"),
-                ),
-                main_menu_kb(),
-            )
-            await clear_state(sender_id)
-            return
-
-    try:
-        services = await queue_client.get_service_groups()
-    except Exception as e:
-        logger.error(f"Error fetching services: {e}")
-        send(sender_id, msg.APPOINTMENT_ERROR, main_menu_kb())
-        return
-
-    await set_state(sender_id, "choosing_service")
-    send(sender_id, msg.CHOOSE_SERVICE, services_kb(services))
-
-
 async def process_service(sender_id: str, text: str):
     _, service_id, service_name = text.split(":", 2)
     await update_data(sender_id, service_id=service_id, service_name=service_name)
