@@ -1,9 +1,9 @@
 import asyncio
 import logging
-import random
-import string
 from datetime import date, timedelta
 from dataclasses import dataclass
+
+import httpx
 
 from core.config import settings
 
@@ -46,11 +46,22 @@ class QueueApiClient:
         self._session_lock = asyncio.Lock()
 
     async def _get_session(self) -> dict:
-        self._session_cookie = "stub_session"
-        return {}
+        async with httpx.AsyncClient(timeout=self.timeout, verify=False) as client:
+            resp = await client.get(
+                f"{self.base_url}/getIsActualTerminalKey",
+                params={"key": self.terminal_key},
+                headers={"Host": "echerg.cherkasyoblenergo.com"},
+            )
+            resp.raise_for_status()
+            self._session_cookie = resp.cookies.get("IDHTTPSESSIONID")
+            return dict(resp.cookies)
 
     def _get_headers(self) -> dict:
-        headers = {"token": "", "Accept": "*/*"}
+        headers = {
+            "token": "",
+            "Accept": "application/json, text/plain, */*",
+            "Host": "echerg.cherkasyoblenergo.com",
+        }
         if self._session_cookie:
             headers["Cookie"] = f"IDHTTPSESSIONID={self._session_cookie}"
         return headers
@@ -66,35 +77,106 @@ class QueueApiClient:
         self._session_cookie = None
 
     async def get_service_groups(self) -> list[ServiceGroup]:
+        await self._ensure_session()
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout, verify=False) as client:
+                resp = await client.get(
+                    f"{self.base_url}/getListPoslGroup",
+                    headers=self._get_headers(),
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.HTTPError as e:
+            raise QueueApiError(f"getListPoslGroup error: {e}") from e
+
+        if data.get("Result") != 1:
+            self._invalidate_session()
+            return []
+
         return [
-            ServiceGroup(id="1", name="Приєднання до електричних мереж (побутові споживачі)"),
-            ServiceGroup(id="4", name="Розробка/узгодження ПКД"),
-            ServiceGroup(id="10", name="Послуги комерційного обліку (побутові споживачі)"),
-            ServiceGroup(id="17", name="АСЬКЕ"),
-            ServiceGroup(id="18", name="Коригування показів лічильника"),
-            ServiceGroup(id="22", name="Договірні відносини (юридичні споживачі)"),
-            ServiceGroup(id="26", name="Приєднання до електричних мереж (юридичні споживачі)"),
-            ServiceGroup(id="27", name="Послуги комерційного обліку (юридичні споживачі)"),
-            ServiceGroup(id="28", name="Договірні відносини (побутові споживачі)"),
+            ServiceGroup(id=str(item["ID"]), name=item["Name"])
+            for item in data.get("DataArray", [])
         ]
 
     async def get_available_slots(self, group_id: str, date_from: date, date_to: date) -> list[TimeSlot]:
+        await self._ensure_session()
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout, verify=False) as client:
+                resp = await client.get(
+                    f"{self.base_url}/getAllowedDay",
+                    params={"ID_COK": self.cok_id, "ID_GROUP": group_id},
+                    headers=self._get_headers(),
+                )
+                resp.raise_for_status()
+                days_data = resp.json()
+        except httpx.HTTPError as e:
+            raise QueueApiError(f"getAllowedDay error: {e}") from e
+
+        if days_data.get("Result") != 1:
+            self._invalidate_session()
+            return []
+
+        allowed_days = [item["DateCherg"] for item in days_data.get("DataArray", [])]
+        if not allowed_days:
+            return []
+
         slots = []
-        current = date_from
-        while current <= date_to:
-            if current.weekday() < 5:
-                slots.append(TimeSlot(
-                    date=current,
-                    times=["09:00", "09:30", "10:00", "10:30", "11:00", "11:30",
-                           "13:00", "13:30", "14:00", "14:30", "15:00", "15:30"],
-                ))
-            current += timedelta(days=1)
+        async with httpx.AsyncClient(timeout=self.timeout, verify=False) as client:
+            for day_str in allowed_days:
+                try:
+                    resp = await client.get(
+                        f"{self.base_url}/getListEmptyTime",
+                        params={"ID_COK": self.cok_id, "ID_GROUP": group_id, "DATE": day_str},
+                        headers=self._get_headers(),
+                    )
+                    resp.raise_for_status()
+                    time_data = resp.json()
+
+                    if time_data.get("Result") != 1:
+                        continue
+
+                    times = [item["TimeVisit"] for item in time_data.get("DataArray", [])]
+                    if times:
+                        day, month, year = day_str.split(".")
+                        slots.append(TimeSlot(date=date(int(year), int(month), int(day)), times=times))
+
+                except Exception as e:
+                    logger.error(f"getListEmptyTime error for {day_str}: {e}")
+                    continue
+
         return slots
 
     async def create_booking(self, phone: str, group_id: str, booking_date: date, booking_time: str, group_name: str = "") -> BookingResult:
-        ticket = "".join(random.choices(string.ascii_uppercase, k=1)) + str(random.randint(100, 999))
-        booking_id = f"{booking_date.strftime('%d.%m.%Y')}_{group_id}_{booking_time}_{phone[-4:]}"
-        return BookingResult(booking_id=booking_id, ticket_number=ticket, status="confirmed")
+        await self._ensure_session()
+
+        date_str = booking_date.strftime("%d.%m.%Y")
+        payload = {
+            "COK": {"ID": self.cok_id, "Name": "Центральний", "Adress": "м.Черкаси", "Phone": "-", "IsVisible": 1},
+            "DateVisit": {"DateCherg": date_str, "DayName": ""},
+            "PoslGroup": {"ID": int(group_id), "Name": group_name, "Truv": 0},
+            "TimeCherg": {"DateVisit": date_str, "TimeVisit": booking_time},
+        }
+
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout, verify=False) as client:
+                resp = await client.post(
+                    f"{self.base_url}/setReservedTime",
+                    json=payload,
+                    headers=self._get_headers(),
+                )
+                resp.raise_for_status()
+                data = resp.json()
+        except httpx.HTTPError as e:
+            self._invalidate_session()
+            raise QueueApiError(f"setReservedTime error: {e}") from e
+
+        if data.get("Result") != 1:
+            self._invalidate_session()
+            raise QueueApiError(f"Booking failed: {data.get('ErrorText')}")
+
+        ticket_number = str(data.get("Value", ""))
+        booking_id = f"{date_str}_{group_id}_{booking_time}_{phone[-4:]}"
+        return BookingResult(booking_id=booking_id, ticket_number=ticket_number, status="confirmed")
 
     async def cancel_booking(self, booking_id: str) -> bool:
         raise NotImplementedError("Скасування не підтримується API АСТОР")
