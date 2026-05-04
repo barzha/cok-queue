@@ -20,9 +20,10 @@ async def my_appointment_handler(
     state: FSMContext,
 ):
     from core.database import get_session
-    from core.services.appointment_service import get_user_active_appointment
     from sqlalchemy import select
     from core.models.user import User
+    from core.models.appointment import Appointment, AppointmentStatus
+    from datetime import date
 
     data = await state.get_data()
     user_id = data.get("user_id")
@@ -36,33 +37,41 @@ async def my_appointment_handler(
         return
 
     async with get_session() as db:
-        # Отримуємо phone з БД по user_id
         result = await db.execute(select(User).where(User.id == user_id))
         user = result.scalar_one_or_none()
 
         if not user or not user.phone:
             await callback.message.answer(
-                "У вас ще немає активних записів.\n\nЗапишіться через кнопку нижче.",
+                "У вас ще немає активних записів.",
                 reply_markup=main_menu_kb(),
             )
             await callback.answer()
             return
 
-        appointment = await get_user_active_appointment(db, user.phone)
+        result = await db.execute(
+            select(Appointment)
+            .where(
+                Appointment.phone == user.phone,
+                Appointment.status.in_(["pending", "confirmed"]),
+                Appointment.appointment_date >= date.today(),
+            )
+            .order_by(Appointment.appointment_date.asc())
+        )
+        appointments = result.scalars().all()
 
-    if not appointment:
+    if not appointments:
         await callback.message.answer(
-            "У вас ще немає активних записів.",
+            "У вас немає активних майбутніх записів.",
             reply_markup=main_menu_kb(),
         )
     else:
-        await callback.message.answer(
-            f"📋 Ваш поточний запис:\n\n"
-            f"🗂 Послуга: {appointment.service_group_name}\n"
-            f"📅 Дата: {appointment.appointment_date.strftime('%d.%m.%Y')}\n"
-            f"🕐 Час: {appointment.appointment_time.strftime('%H:%M')}\n"
-            f"🎫 Талон: {appointment.ticket_number or 'очікується'}\n"
-            f"📊 Статус: {appointment.status.value}",
-            reply_markup=main_menu_kb(),
-        )
+        text = "📋 Ваші записи:\n\n"
+        for i, a in enumerate(appointments, 1):
+            text += (
+                f"{i}. 📅 {a.appointment_date.strftime('%d.%m.%Y')} о {a.appointment_time.strftime('%H:%M')}\n"
+                f"   🗂 {a.service_group_name}\n"
+                f"   🎫 Талон: {a.ticket_number or 'очікується'}\n\n"
+            )
+        await callback.message.answer(text, reply_markup=main_menu_kb())
+
     await callback.answer()
