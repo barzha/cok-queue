@@ -160,7 +160,7 @@ class QueueApiClient:
         try:
             async with httpx.AsyncClient(timeout=self.timeout, verify=False) as client:
                 resp = await client.post(
-                    f"{self.base_url}/setReservedTime",
+                    f"{self.base_url}/setRezervedTime",
                     json=payload,
                     headers=self._get_headers(),
                 )
@@ -168,7 +168,7 @@ class QueueApiClient:
                 data = resp.json()
         except httpx.HTTPError as e:
             self._invalidate_session()
-            raise QueueApiError(f"setReservedTime error: {e}") from e
+            raise QueueApiError(f"setRezervedTime error: {e}") from e
 
         if data.get("Result") != 1:
             self._invalidate_session()
