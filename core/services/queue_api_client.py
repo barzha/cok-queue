@@ -99,52 +99,55 @@ class QueueApiClient:
         ]
 
     async def get_available_slots(self, group_id: str, date_from: date, date_to: date) -> list[TimeSlot]:
-        await self._ensure_session()
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout, verify=False) as client:
-                resp = await client.get(
-                    f"{self.base_url}/getAllowedDay",
-                    params={"ID_COK": self.cok_id, "ID_GROUP": group_id},
-                    headers=self._get_headers(),
-                )
-                resp.raise_for_status()
-                days_data = resp.json()
-        except httpx.HTTPError as e:
-            raise QueueApiError(f"getAllowedDay error: {e}") from e
-
-        if days_data.get("Result") != 1:
-            self._invalidate_session()
-            return []
-
-        allowed_days = [item["DateCherg"] for item in days_data.get("DataArray", [])]
-        if not allowed_days:
-            return []
-
-        slots = []
+    await self._ensure_session()
+    try:
         async with httpx.AsyncClient(timeout=self.timeout, verify=False) as client:
-            for day_str in allowed_days:
-                try:
-                    resp = await client.get(
-                        f"{self.base_url}/getListEmptyTime",
-                        params={"ID_COK": self.cok_id, "ID_GROUP": group_id, "DATE": day_str},
-                        headers=self._get_headers(),
-                    )
-                    resp.raise_for_status()
-                    time_data = resp.json()
+            resp = await client.get(
+                f"{self.base_url}/getAllowedDay",
+                params={"ID_COK": self.cok_id, "ID_GROUP": group_id},
+                headers=self._get_headers(),
+            )
+            resp.raise_for_status()
+            days_data = resp.json()
+    except httpx.HTTPError as e:
+        raise QueueApiError(f"getAllowedDay error: {e}") from e
 
-                    if time_data.get("Result") != 1:
-                        continue
+    if days_data.get("Result") != 1:
+        self._invalidate_session()
+        return []
 
-                    times = [item["TimeVisit"] for item in time_data.get("DataArray", [])]
-                    if times:
-                        day, month, year = day_str.split(".")
-                        slots.append(TimeSlot(date=date(int(year), int(month), int(day)), times=times))
+    allowed_days = [item["DateCherg"] for item in days_data.get("DataArray", [])]
+    if not allowed_days:
+        return []
 
-                except Exception as e:
-                    logger.error(f"getListEmptyTime error for {day_str}: {e}")
-                    continue
+    async def fetch_day(client: httpx.AsyncClient, day_str: str) -> TimeSlot | None:
+        try:
+            resp = await client.get(
+                f"{self.base_url}/getListEmptyTime",
+                params={"ID_COK": self.cok_id, "ID_GROUP": group_id, "DATE": day_str},
+                headers=self._get_headers(),
+            )
+            resp.raise_for_status()
+            time_data = resp.json()
 
-        return slots
+            if time_data.get("Result") != 1:
+                return None
+
+            times = [item["TimeVisit"] for item in time_data.get("DataArray", [])]
+            if not times:
+                return None
+
+            day, month, year = day_str.split(".")
+            return TimeSlot(date=date(int(year), int(month), int(day)), times=times)
+        except Exception as e:
+            logger.error(f"getListEmptyTime error for {day_str}: {e}")
+            return None
+
+    # Всі запити паралельно
+    async with httpx.AsyncClient(timeout=self.timeout, verify=False) as client:
+        results = await asyncio.gather(*[fetch_day(client, day) for day in allowed_days])
+
+    return [slot for slot in results if slot is not None]
 
     async def create_booking(self, phone: str, group_id: str, booking_date: date, booking_time: str, group_name: str = "") -> BookingResult:
         await self._ensure_session()
