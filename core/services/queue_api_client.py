@@ -161,6 +161,7 @@ class QueueApiClient:
             async with httpx.AsyncClient(timeout=self.timeout, verify=False) as client:
                 resp = await client.post(
                     f"{self.base_url}/setRezervedTime",
+                    params={"key": self.terminal_key, "ID_COK": self.cok_id, "ID_GROUP": group_id, "DATE": date_str, "TIME": booking_time},
                     json=payload,
                     headers=self._get_headers(),
                 )
