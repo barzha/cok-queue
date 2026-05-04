@@ -99,10 +99,10 @@ class QueueApiClient:
         ]
 
     async def get_available_slots(self, group_id: str, date_from: date, date_to: date) -> list[TimeSlot]:
-    await self._ensure_session()
-    try:
-        async with httpx.AsyncClient(timeout=self.timeout, verify=False) as client:
-            resp = await client.get(
+        await self._ensure_session()
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout, verify=False) as client:
+                resp = await client.get(
                 f"{self.base_url}/getAllowedDay",
                 params={"ID_COK": self.cok_id, "ID_GROUP": group_id},
                 headers=self._get_headers(),
