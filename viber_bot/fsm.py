@@ -8,7 +8,6 @@ import logging
 from datetime import date, datetime, timedelta
 import httpx
 
-
 from redis.asyncio import Redis
 
 from core.redis_client import get_redis
@@ -41,8 +40,6 @@ logger = logging.getLogger(__name__)
 # Імпортуємо viber тут щоб уникнути циклічного імпорту
 from viber_bot.bot import viber
 
-
-import httpx
 
 def send(user_id: str, text: str, keyboard: dict = None):
     from core.config import settings
@@ -178,28 +175,43 @@ async def cmd_cancel(sender_id: str):
 
 
 async def cmd_my_appointment(sender_id: str, user_id: int):
+    from datetime import date
     from sqlalchemy import select
     from core.models.user import User
+    from core.models.appointment import Appointment
+
     async with get_session() as db:
         result = await db.execute(select(User).where(User.id == user_id))
         user = result.scalar_one_or_none()
+
         if not user or not user.phone:
             send(sender_id, "У вас ще немає активних записів.", main_menu_kb())
             return
-        appointment = await get_user_active_appointment(db, user.phone)
 
-    if not appointment:
-        send(sender_id, "У вас ще немає активних записів.", main_menu_kb())
-    else:
-        text = (
-            f"📋 Ваш поточний запис:\n\n"
-            f"🗂 Послуга: {appointment.service_group_name}\n"
-            f"📅 Дата: {appointment.appointment_date.strftime('%d.%m.%Y')}\n"
-            f"🕐 Час: {appointment.appointment_time.strftime('%H:%M')}\n"
-            f"🎫 Талон: {appointment.ticket_number or 'очікується'}\n"
-            f"📊 Статус: {appointment.status.value}"
+        result = await db.execute(
+            select(Appointment)
+            .where(
+                Appointment.phone == user.phone,
+                Appointment.status.in_(["pending", "confirmed"]),
+                Appointment.appointment_date >= date.today(),
+            )
+            .order_by(Appointment.appointment_date.asc())
         )
-        send(sender_id, text, main_menu_kb())
+        appointments = result.scalars().all()
+
+    if not appointments:
+        send(sender_id, "У вас немає активних майбутніх записів.", main_menu_kb())
+        return
+
+    text = "📋 Ваші записи:\n\n"
+    for i, a in enumerate(appointments, 1):
+        text += (
+            f"{i}. 📅 {a.appointment_date.strftime('%d.%m.%Y')} о {a.appointment_time.strftime('%H:%M')}\n"
+            f"   🗂 {a.service_group_name}\n"
+            f"   🎫 Талон: {a.ticket_number or 'очікується'}\n\n"
+        )
+
+    send(sender_id, text, main_menu_kb())
 
 
 async def process_phone(sender_id: str, text: str, user_id: int):
