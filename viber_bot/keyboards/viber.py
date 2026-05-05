@@ -2,7 +2,18 @@ def request_phone_kb():
     return {
         "Type": "keyboard",
         "DefaultHeight": False,
+        "min_api_version": "3",
         "Buttons": [
+            {
+                "ActionType": "share-phone",
+                "ActionBody": "Поділитись номером",
+                "Text": "📱 Поділитись номером",
+                "TextSize": "regular",
+                "Rows": 1,
+                "Columns": 6,
+                "BgColor": "#2db9d1",
+                "TextColor": "#ffffff",
+            },
             {
                 "ActionType": "reply",
                 "ActionBody": "cancel",
