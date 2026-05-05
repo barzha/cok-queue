@@ -6,6 +6,8 @@ Viber FSM — стани зберігаються в Redis.
 import json
 import logging
 from datetime import date, datetime, timedelta
+import httpx
+
 
 from redis.asyncio import Redis
 
@@ -40,8 +42,25 @@ logger = logging.getLogger(__name__)
 from viber_bot.bot import viber
 
 
+import httpx
+
 def send(user_id: str, text: str, keyboard: dict = None):
-    viber.send_messages(user_id, [TextMessage(text=text, keyboard=keyboard)])
+    from core.config import settings
+    payload = {
+        "receiver": user_id,
+        "min_api_version": 3,
+        "type": "text",
+        "text": text,
+    }
+    if keyboard:
+        payload["keyboard"] = keyboard
+
+    import requests
+    requests.post(
+        "https://chatapi.viber.com/pa/send_message",
+        json=payload,
+        headers={"X-Viber-Auth-Token": settings.viber_bot_token},
+    )
 
 
 async def get_state(user_id: str) -> str | None:
