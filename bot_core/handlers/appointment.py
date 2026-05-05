@@ -27,6 +27,7 @@ from core.services.appointment_service import (
 from core.services.queue_api_client import queue_client, QueueApiError
 from core.utils.phone import normalize_phone
 from core.config import settings
+from core.services.analytics_service import track_event
 
 import logging
 
@@ -44,13 +45,16 @@ def _parse_time(value: str):
 
 @router.callback_query(F.data == "start_appointment")
 async def start_appointment(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()  # читаємо ДО очищення
     await state.clear()
     await callback.message.answer(
         msg.ASK_PHONE,
         reply_markup=request_phone_kb(),
     )
     await state.set_state(AppointmentFlow.waiting_phone)
+    await track_event("telegram", "appointment_start", user_id=data.get("user_id"))
     await callback.answer()
+
 
 # ── Отримуємо телефон ─────────────────────────────────────────────────────────
 
@@ -78,7 +82,6 @@ async def process_contact(message: Message, state: FSMContext):
 async def process_phone(message: Message, state: FSMContext):
     # Ручний ввід заборонено — тільки через кнопку "Поділитись номером"
     if message.text == "❌ Скасувати":
-        from aiogram.types import ReplyKeyboardRemove
         await state.clear()
         await message.answer(
             msg.CANCEL_PROMPT,
@@ -121,12 +124,12 @@ async def phone_confirmed(callback: CallbackQuery, state: FSMContext):
         services = await queue_client.get_service_groups()
     except (QueueApiError, Exception) as e:
         logger.error(f"Error fetching service groups: {e}")
+        await track_event("telegram", "error", user_id=user_id, error="fetch_services_failed")
         await callback.message.edit_text(msg.APPOINTMENT_ERROR)
         await state.clear()
         await callback.answer()
         return
 
-    # Зберігаємо мапу id → name, щоб не пхати name у callback_data (ліміт 64 байти)
     services_map = {str(s.id): s.name for s in services}
 
     await state.update_data(phone=phone, services_map=services_map)
@@ -135,6 +138,7 @@ async def phone_confirmed(callback: CallbackQuery, state: FSMContext):
         reply_markup=services_kb(services),
     )
     await state.set_state(AppointmentFlow.choosing_service)
+    await track_event("telegram", "phone_confirmed", user_id=user_id, phone=phone)
     await callback.answer()
 
 
@@ -148,7 +152,6 @@ async def process_service(callback: CallbackQuery, state: FSMContext):
     service_name = services_map.get(service_id)
 
     if not service_name:
-        # Сесія застаріла — користувач повертається до вибору
         await callback.message.edit_text(msg.APPOINTMENT_ERROR)
         await state.clear()
         await callback.answer()
@@ -156,7 +159,6 @@ async def process_service(callback: CallbackQuery, state: FSMContext):
 
     await state.update_data(service_id=service_id, service_name=service_name)
 
-    # Отримуємо доступні слоти
     today = date.today()
     date_to = today + timedelta(days=settings.booking_days_ahead)
 
@@ -164,6 +166,7 @@ async def process_service(callback: CallbackQuery, state: FSMContext):
         slots = await queue_client.get_available_slots(service_id, today, date_to)
     except (QueueApiError, Exception) as e:
         logger.error(f"Error fetching slots: {e}")
+        await track_event("telegram", "error", user_id=data.get("user_id"), error="fetch_slots_failed")
         await callback.message.edit_text(msg.APPOINTMENT_ERROR)
         await state.clear()
         await callback.answer()
@@ -179,9 +182,9 @@ async def process_service(callback: CallbackQuery, state: FSMContext):
         msg.CHOOSE_DATE.format(service=service_name),
         reply_markup=dates_kb(slots),
     )
-    # Зберігаємо слоти для наступного кроку
     await state.update_data(slots={s.date.isoformat(): s.times for s in slots})
     await state.set_state(AppointmentFlow.choosing_date)
+    await track_event("telegram", "service_select", user_id=data.get("user_id"), service_id=service_id, service_name=service_name)
     await callback.answer()
 
 
@@ -206,6 +209,7 @@ async def process_date(callback: CallbackQuery, state: FSMContext):
         reply_markup=times_kb(times),
     )
     await state.set_state(AppointmentFlow.choosing_time)
+    await track_event("telegram", "date_select", user_id=data.get("user_id"), date=chosen_date)
     await callback.answer()
 
 
@@ -213,7 +217,6 @@ async def process_date(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(AppointmentFlow.choosing_time, F.data.startswith("time:"))
 async def process_time(callback: CallbackQuery, state: FSMContext):
-    # Беремо все після першого "time:" щоб не різати час по ":"
     chosen_time = callback.data[len("time:"):]
     data = await state.get_data()
 
@@ -228,6 +231,7 @@ async def process_time(callback: CallbackQuery, state: FSMContext):
         reply_markup=confirm_appointment_kb(),
     )
     await state.set_state(AppointmentFlow.confirming_appointment)
+    await track_event("telegram", "time_select", user_id=data.get("user_id"), time=chosen_time)
     await callback.answer()
 
 
@@ -254,6 +258,7 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
         chosen_time_obj = _parse_time(chosen_time_str)
     except ValueError as e:
         logger.error(f"Invalid time format '{chosen_time_str}': {e}")
+        await track_event("telegram", "error", user_id=user_id, error="invalid_time_format")
         await callback.message.edit_text(msg.APPOINTMENT_ERROR)
         await state.clear()
         await callback.answer()
@@ -273,27 +278,28 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
                     ),
                     reply_markup=main_menu_kb(),
                 )
+                await track_event("telegram", "duplicate_booking", user_id=user_id, date=str(chosen_date))
                 await state.clear()
                 await callback.answer()
                 return
 
-            # Перевіряємо що користувач у БД існує
             result = await db.execute(select(User).where(User.id == user_id))
             db_user = result.scalar_one_or_none()
             if not db_user:
                 await callback.message.edit_text(msg.APPOINTMENT_ERROR)
+                await track_event("telegram", "error", user_id=user_id, error="user_not_found")
                 await state.clear()
                 await callback.answer()
                 return
     except Exception as e:
         logger.error(f"Error during pre-booking check: {e}")
+        await track_event("telegram", "error", user_id=user_id, error="pre_booking_check_failed")
         await callback.message.edit_text(msg.APPOINTMENT_ERROR)
         await state.clear()
         await callback.answer()
         return
 
-    # ── Крок 2: бронюємо в АСТОР ПЕРЕД локальним записом ───────────────────
-    # Якщо тут впаде — у нашій БД нічого не лишиться "висячого".
+    # ── Крок 2: бронюємо в АСТОР ────────────────────────────────────────────
     try:
         booking = await queue_client.create_booking(
             phone=phone,
@@ -304,24 +310,25 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
         )
     except QueueApiError as e:
         logger.error(f"Queue API rejected booking: {e}")
+        await track_event("telegram", "error", user_id=user_id, error=f"queue_api_error: {e}")
         await callback.message.edit_text(msg.APPOINTMENT_ERROR)
         await state.clear()
         await callback.answer()
         return
     except Exception as e:
         logger.error(f"Unexpected error calling queue API: {e}")
+        await track_event("telegram", "error", user_id=user_id, error="queue_api_unexpected")
         await callback.message.edit_text(msg.APPOINTMENT_ERROR)
         await state.clear()
         await callback.answer()
         return
 
-    # ── Крок 3: записуємо вже підтверджений запис у нашу БД ────────────────
+    # ── Крок 3: записуємо у нашу БД ─────────────────────────────────────────
     try:
         async with get_session() as db:
             result = await db.execute(select(User).where(User.id == user_id))
             db_user = result.scalar_one_or_none()
             if not db_user:
-                # Дуже малоймовірно після перевірки вище, але буваємо параноїками
                 logger.error(
                     f"User {user_id} disappeared between pre-check and insert; "
                     f"booking {booking.booking_id} зависла в АСТОР"
@@ -357,11 +364,12 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
             ),
             reply_markup=main_menu_kb(),
         )
+        await track_event("telegram", "booking_success", user_id=user_id, phone=phone,
+                          ticket=booking.ticket_number, service=service_name)
+
     except Exception as e:
-        # Бронювання в АСТОР є, а у нас — ні. Користувача попереджаємо,
-        # але показуємо номер талона з АСТОР, щоб він міг прийти.
         logger.error(
-            f"Local DB write failed after successful AСТОР booking "
+            f"Local DB write failed after successful АСТОР booking "
             f"{booking.booking_id} (ticket {booking.ticket_number}): {e}"
         )
         await callback.message.edit_text(
@@ -373,6 +381,8 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
             ),
             reply_markup=main_menu_kb(),
         )
+        await track_event("telegram", "booking_success_db_error", user_id=user_id,
+                          ticket=booking.ticket_number, error=str(e))
 
     await state.clear()
     await callback.answer()
@@ -382,6 +392,8 @@ async def appointment_confirm(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "cancel")
 async def cancel_handler(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    await track_event("telegram", "cancel", user_id=data.get("user_id"))
     await state.clear()
     await callback.message.edit_text(
         msg.CANCEL_PROMPT,
