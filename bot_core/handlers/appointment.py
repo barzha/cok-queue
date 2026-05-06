@@ -47,6 +47,30 @@ def _parse_time(value: str):
 async def start_appointment(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()  # читаємо ДО очищення
     await state.clear()
+
+# Перевіряємо чи є вже телефон в БД 
+    if data.get("user_id"):
+        async with get_session() as db:
+            result = await db.execute(select(User).where(User.id == user_id))
+            db_user = result.scalar_one_or_none()
+            if db_user and db_user.phone:
+                # Телефон є — одразу до вибору послуги
+                services = await queue_client.get_service_groups()
+                services_map = {str(s.id): s.name for s in services}
+                await state.update_data(
+                    phone=db_user.phone,
+                    services_map=services_map,
+                    user_id=user_id,
+                )
+                await callback.message.answer(
+                    msg.CHOOSE_SERVICE,
+                    reply_markup=services_kb(services),
+                )
+                await state.set_state(AppointmentFlow.choosing_service)
+                await track_event("telegram", "appointment_start", user_id=user_id)
+                await callback.answer()
+                return
+
     await callback.message.answer(
         msg.ASK_PHONE,
         reply_markup=request_phone_kb(),
