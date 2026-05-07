@@ -23,8 +23,7 @@ def register_webhook():
     data = json.dumps({
         'url': settings.viber_webhook_url,
         'event_types': [
-            'delivered', 'seen', 'failed', 
-            'subscribed', 'unsubscribed', 'conversation_started'
+            'subscribed', 'unsubscribed', 'conversation_started', 'message'
         ],
         'send_name': True,
         'send_photo': True,
