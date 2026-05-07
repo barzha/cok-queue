@@ -102,6 +102,10 @@ async def handle_viber_update(sender_id: str, sender_name: str, text: str, conta
 
         state = await get_state(sender_id)
 
+        if text == "welcome":
+            send(sender_id, msg.WELCOME, main_menu_kb())
+            return
+
         if text == "start_appointment":
             await cmd_start_appointment(sender_id, user_id)
             return

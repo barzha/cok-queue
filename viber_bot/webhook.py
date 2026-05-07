@@ -38,16 +38,13 @@ async def viber_webhook(request: Request):
         user_id = viber_request.user.id
         user_name = viber_request.user.name
         from viber_bot.fsm import handle_viber_update
-        await handle_viber_update(user_id, user_name, "start_appointment")
+        await handle_viber_update(user_id, user_name, "welcome")
 
     elif isinstance(viber_request, ViberSubscribedRequest):
         user_id = viber_request.user.id
         user_name = viber_request.user.name
         from viber_bot.fsm import handle_viber_update
-        await handle_viber_update(user_id, user_name, "start_appointment")
-
-    elif isinstance(viber_request, ViberMessageRequest):
-        await handle_message(viber_request)
+        await handle_viber_update(user_id, user_name, "welcome")
 
     return Response(content='{"status":0}', media_type="application/json")
 
