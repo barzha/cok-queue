@@ -172,7 +172,7 @@ class QueueApiClient:
             self._invalidate_session()
             raise QueueApiError(f"Booking failed: {data.get('ErrorText')}")
 
-        ticket_number = str(data.get("Value", ""))
+        ticket_number = str(data.get("Value") or data.get("DataObject", {}).get("Nomer", ""))
         booking_id = f"{date_str}_{group_id}_{booking_time}_{phone[-4:]}"
         return BookingResult(booking_id=booking_id, ticket_number=ticket_number, status="confirmed")
 
