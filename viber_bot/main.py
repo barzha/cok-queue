@@ -51,8 +51,6 @@ def register_webhook():
 
 async def main():
     logger.info("Starting Viber bot...")
-    register_webhook()
-
     config = uvicorn.Config(
         app=app,
         host="0.0.0.0",
@@ -60,6 +58,13 @@ async def main():
         log_level="info",
     )
     server = uvicorn.Server(config)
+    
+    # Запускаємо сервер і реєструємо webhook після старту
+    async def startup_and_register():
+        await asyncio.sleep(2)  # чекаємо поки сервер підніметься
+        register_webhook()
+    
+    asyncio.create_task(startup_and_register())
     await server.serve()
 
 
