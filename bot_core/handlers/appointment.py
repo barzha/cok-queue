@@ -47,9 +47,10 @@ def _parse_time(value: str):
 async def start_appointment(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()  # читаємо ДО очищення
     await state.clear()
+    user_id = data.get("user_id")
 
 # Перевіряємо чи є вже телефон в БД 
-    if data.get("user_id"):
+    if user_id:
         async with get_session() as db:
             result = await db.execute(select(User).where(User.id == user_id))
             db_user = result.scalar_one_or_none()
