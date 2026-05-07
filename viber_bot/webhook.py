@@ -31,6 +31,7 @@ async def viber_webhook(request: Request):
     try:
         viber_request = viber.parse_request(body)
     except Exception as e:
+        logger.info(f"Viber request type: {type(viber_request).__name__}")
         logger.error(f"Failed to parse Viber request: {e}, body: {body}")
         return Response(content='{"status":0}', media_type="application/json")
 
@@ -51,6 +52,7 @@ async def viber_webhook(request: Request):
 
 async def handle_message(viber_request: ViberMessageRequest):
     sender_id = viber_request.sender.id
+    logger.info(f"Viber message: sender={sender_id}, text={repr(message_text)}, contact={contact_phone}")
     message_text = viber_request.message.text if hasattr(viber_request.message, "text") else ""
 
     contact_phone = None
