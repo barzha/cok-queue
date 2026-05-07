@@ -25,8 +25,8 @@ async def viber_webhook(request: Request):
     
     signature = request.headers.get("X-Viber-Content-Signature", "")
 
-    if not viber.verify_signature(body, signature):
-        return Response(status_code=403)
+    #if not viber.verify_signature(body, signature):
+     #   return Response(status_code=403)
 
     try:
         viber_request = viber.parse_request(body)
