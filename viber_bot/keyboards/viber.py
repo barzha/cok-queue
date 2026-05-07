@@ -79,7 +79,7 @@ def services_kb(services: list) -> dict:
     for service in services:
         buttons.append({
             "ActionType": "reply",
-            "ActionBody": f"service:{service.id}:{service.name}",
+            "ActionBody": f"service:{service.id}",
             "Text": service.name,
             "Rows": 1,
             "Columns": 6,
