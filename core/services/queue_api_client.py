@@ -50,7 +50,7 @@ class QueueApiClient:
             resp = await client.get(
                 f"{self.base_url}/getIsActualTerminalKey",
                 params={"key": self.terminal_key},
-                headers={"Host": "echerg.cherkasyoblenergo.com"},
+                headers={"Host": settings.queue_api_host} if settings.queue_api_host else {},
             )
             resp.raise_for_status()
             self._session_cookie = resp.cookies.get("IDHTTPSESSIONID")
@@ -60,8 +60,9 @@ class QueueApiClient:
         headers = {
             "token": "",
             "Accept": "application/json, text/plain, */*",
-            "Host": "echerg.cherkasyoblenergo.com",
         }
+        if settings.queue_api_host:
+            headers["Host"] = settings.queue_api_host
         if self._session_cookie:
             headers["Cookie"] = f"IDHTTPSESSIONID={self._session_cookie}"
         return headers
@@ -149,7 +150,7 @@ class QueueApiClient:
         await self._ensure_session()
         date_str = booking_date.strftime("%d.%m.%Y")
         payload = {
-            "COK": {"ID": self.cok_id, "Name": "Центральний", "Adress": "м.Черкаси", "Phone": "-", "IsVisible": 1},
+            "COK": {"ID": self.cok_id, "Name": settings.queue_cok_name, "Adress": settings.queue_cok_address, "Phone": "-", "IsVisible": 1},
             "DateVisit": {"DateCherg": date_str, "DayName": ""},
             "PoslGroup": {"ID": int(group_id), "Name": group_name, "Truv": 0},
             "TimeCherg": {"DateVisit": date_str, "TimeVisit": booking_time},

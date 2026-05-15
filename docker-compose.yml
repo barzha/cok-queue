@@ -7,7 +7,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: cok_user
-      POSTGRES_PASSWORD: password
+      POSTGRES_PASSWORD: YOUR_PASSWORD
       POSTGRES_DB: cok_queue
     ports:
       - "5432:5432"

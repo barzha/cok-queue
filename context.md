@@ -1,7 +1,7 @@
 COK Queue Bot — Контекст проекту
 Що це
 Боти для запису в електронну чергу Центру обслуговування клієнтів АТ "Черкасиобленерго".
-Розробник: Бардж'єв Андрій (a.bardzheiev@cherkasyoblenergo.com)
+Розробник: YOUR_NAME (YOUR_EMAIL@YOUR_DOMAIN)
 Технічний стек
 
 Python 3.12
@@ -98,10 +98,10 @@ state.clear() видаляє всі дані — замінено на state.set
 Сервер (продакшн)
 
 ОС: Ubuntu Server 24.04 LTS
-IP внутрішній: 10.69.1.26
-IP зовнішній: 37.55.16.188
-Домен: ebot.cherkasyoblenergo.com (працює, HTTPS)
-SSL: Wildcard сертифікат Sectigo *.cherkasyoblenergo.com
+IP внутрішній: YOUR_INTERNAL_IP
+IP зовнішній: YOUR_EXTERNAL_IP
+Домен: YOUR_DOMAIN (працює, HTTPS)
+SSL: Wildcard сертифікат *.YOUR_DOMAIN
 Docker: PostgreSQL 16 + Redis (docker compose up -d)
 Systemd сервіси:
 
@@ -110,18 +110,18 @@ cok-api.service — active (running) на порту 8000
 
 
 Nginx: слухає 80/443, проксує на 8000 (API) і 8001 (Viber)
-Код: /home/bardzheiev/cok-queue-bot
+Код: /home/YOUR_USER/cok-queue-bot
 
 GitHub
 
-Репозиторій: https://github.com/barzha/cok-queue-bot (приватний)
+Репозиторій: YOUR_GITHUB_REPO_URL
 Деплой: git pull на сервері + restart systemd сервісів
 
 Що залишилось зробити
 
 Viber бот — написати код (viber_bot/)
 
-Webhook URL: https://ebot.cherkasyoblenergo.com/viber/webhook
+Webhook URL: https://YOUR_DOMAIN/viber/webhook
 Порт: 8001
 Nginx вже налаштований для /viber/ → 8001
 Потрібен токен від partners.viber.com
@@ -132,7 +132,7 @@ queue_api_client.py — замінити заглушки на реальні в
 Нотифікації — після отримання webhook від черги надсилати повідомлення користувачу в бот
 
 API для розробників черги
-Документація: https://ebot.cherkasyoblenergo.com/docs
+Документація: https://YOUR_DOMAIN/docs
 
 POST /api/v1/webhooks/booking-status — отримати статус талону
 GET /api/v1/appointments/{booking_id} — отримати дані запису
@@ -140,7 +140,7 @@ GET /api/v1/appointments/{booking_id} — отримати дані запису
 
 Команди для роботи з сервером
 bash# Підключитись
-ssh bardzheiev@10.69.1.26
+ssh YOUR_USER@YOUR_INTERNAL_IP
 
 # Перезапустити боти
 sudo systemctl restart telegram-bot
@@ -166,7 +166,7 @@ REDIS_URL=redis://localhost:6379/0
 TELEGRAM_BOT_TOKEN=...
 VIBER_BOT_TOKEN=...
 VIBER_BOT_NAME=ЦОК Черкасиобленерго
-VIBER_WEBHOOK_URL=https://ebot.cherkasyoblenergo.com/viber/webhook
+VIBER_WEBHOOK_URL=https://YOUR_DOMAIN/viber/webhook
 QUEUE_API_BASE_URL=https://placeholder/api
 QUEUE_API_KEY=placeholder
 API_SECRET_KEY=...

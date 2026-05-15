@@ -26,9 +26,12 @@ class Settings(BaseSettings):
 
     # --- Зовнішній API черги ---
     queue_api_base_url: str = Field(..., description="Base URL зовнішнього API черги")
+    queue_api_host: str = Field(default="", description="Host header override for queue API requests (e.g. the virtual host behind the proxy)")
     queue_api_key: str = Field(..., description="API ключ для авторизації в API черги")
     queue_api_timeout: int = Field(default=10)
     queue_terminal_key: str = Field(default="", description="Ключ термінала системи черги")
+    queue_cok_name: str = Field(default="", description="Service center name sent in booking payload")
+    queue_cok_address: str = Field(default="", description="Service center address sent in booking payload")
 
     # --- Наш API ---
     api_host: str = Field(default="0.0.0.0")
